@@ -49,7 +49,10 @@ class DCMotor(BaseMotor):
         self._ensure_not_released()
         self._validate_speed(speed)
 
-        speed = max(self._min_speed, min(self._max_speed, speed))
+        speed = max(
+            self._config.min_speed,
+            min(self._config.max_speed, speed),
+        )
 
         if speed > 0:
             GPIO.output(self._config.in1, GPIO.HIGH)
