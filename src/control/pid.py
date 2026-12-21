@@ -1,68 +1,99 @@
+import math
+from typing import Any
+
+from src.config.control_config import PIDConfig
+
+
 class PIDController:
-    def __init__(
-        self,
-        kp: float,
-        ki: float,
-        kd: float,
-        min_out: float = -25.0,
-        max_out: float = 25.0,
-        integral_limit: float = 20.0
-    ) -> None:
-        self.kp = kp
-        self.ki = ki
-        self.kd = kd
-        self._min_out = min_out
-        self._max_out = max_out
-        self._integral_limit = integral_limit
+    def __init__(self, config: PIDConfig) -> None:
+        self._config = config
+        self.reset()
 
-        self._last_error: float = 0.0
-        self._integral: float  = 0.0
+    def update(self, error: float, dt: float) -> float:
+        self._validate_input("error", error)
+        self._validate_input("dt", dt, positive=True)
 
-    @property
-    def kp(self) -> float:
-        return self._kp
+        proportional = self._config.kp * error
 
-    @kp.setter
-    def kp(self, value: float) -> None:
-        if value < 0:
-            raise ValueError("Proportional gain Kp cannot be negative.")
-        self._kp = value
+        derivative = 0.0
 
-    @property
-    def ki(self) -> float:
-        return self._ki
+        if self._previous_error is not None:
+            derivative = (
+                (error - self._previous_error) / dt
+            )
 
-    @ki.setter
-    def ki(self, value: float) -> None:
-        if value < 0:
-            raise ValueError("Integral gain Ki cannot be negative.")
-        self._ki = value
+        candidate_integral = (
+            self._integral + error * dt
+        )
 
-    @property
-    def kd(self) -> float:
-        return self._kd
+        candidate_integral = max(
+            -self._config.integral_limit,
+            min(
+                self._config.integral_limit,
+                candidate_integral,
+            )
+        )
 
-    @kd.setter
-    def kd(self, value: float) -> None:
-        if value < 0:
-            raise ValueError("Derivative gain Kd cannot be negative.")
-        self._kd = value
+        candidate_output = (
+            proportional
+            + self._config.ki * candidate_integral
+            + self._config.kd * derivative
+        )
 
-    def compute(self, error: float, dt: float) -> float:
-        if dt <= 0:
-            dt = 1e-6
+        if (
+            self._config.min_output
+            <= candidate_output
+            <= self._config.max_output
+            or (
+                candidate_output > self._config.max_output
+                and error < 0
+            )
+            or (
+                candidate_output < self._config.min_output
+                and error > 0
+            )
+        ):
+            self._integral = candidate_integral
 
-        self._integral += error * dt
-        self._integral = max(-self._integral_limit, min(self._integral, self._integral_limit))
+        output = (
+            proportional
+            + self._config.ki * self._integral
+            + self._config.kd * derivative
+        )
 
-        derivative = (error - self._last_error) / dt
+        output = max(
+            self._config.min_output,
+            min(self._config.max_output, output)
+        )
 
-        correction = (self._kp * error) + (self._ki * self._integral) + (self._kd * derivative)
+        self._previous_error = error
 
-        self._last_error = error
-
-        return max(self._min_out, min(correction, self._max_out))
+        return float(output)
 
     def reset(self) -> None:
         self._integral = 0.0
-        self._last_error = 0.0
+        self._previous_error: float | None = None
+
+    @staticmethod
+    def _validate_input(
+        name: str,
+        value: Any,
+        positive: bool = False,
+    ) -> None:
+        if isinstance(value, bool) or not isinstance(
+            value,
+            (int, float),
+        ):
+            raise TypeError(
+                f"{name} must be a number."
+            )
+
+        if not math.isfinite(value):
+            raise ValueError(
+                f"{name} must be finite."
+            )
+
+        if positive and value <= 0:
+            raise ValueError(
+                f"{name} must be positive."
+            )

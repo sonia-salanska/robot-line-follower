@@ -1,87 +1,101 @@
-from abc import ABC, abstractmethod
 import numpy as np
 
-from src.utils.config import RobotConfig
-from src.hardware.motor import Motor
-from src.hardware.motor_controller import BaseMotorController, MotorController
-from src.hardware.camera_adapter import BaseCameraAdapter, PiCamera2Adapter
-from src.hardware.button_led import BaseButtonLed, GroveButtonLed
+from src.config.hardware_config import HardwareConfig
+from src.hardware.base_robot import BaseRobot
+from src.hardware.motor import DCMotor
+from src.hardware.motor_controller import MotorController
+from src.hardware.base_motor_controller import BaseMotorController
+from src.hardware.base_camera import BaseCamera
+from src.hardware.picamera import PiCamera
+from src.helpers.execution import execute_actions
 
-
-class BaseRobot(ABC):
-    @abstractmethod
-    def start(self) -> None:
-        pass
-
-    @abstractmethod
-    def get_frame(self) -> np.ndarray | None:
-        pass
-
-    @abstractmethod
-    def drive(self, left_speed: float, right_speed: float) -> None:
-        pass
-
-    @abstractmethod
-    def stop(self) -> None:
-        pass
-
-    @abstractmethod
-    def release(self) -> None:
-        pass
 
 class LineFollower(BaseRobot):
-    def __init__(self, config: RobotConfig) -> None:
-        self.cfg = config
+    def __init__(self, config: HardwareConfig) -> None:
+        self._release_attempted = False
 
-        left_motor = Motor(
-            in1_pin=config.hardware.motors.in1_left,
-            in2_pin=config.hardware.motors.in2_left,
-            pwm_pin=config.hardware.motors.pwm_left,
-            freq=config.hardware.motors.pwm_frequency,
-            min_speed=config.hardware.motors.min_speed,
-            max_speed=config.hardware.motors.max_speed
+        left_motor = DCMotor(config.left_motor)
+
+        try:
+            right_motor = DCMotor(config.right_motor)
+
+        except Exception as init_error:
+            try:
+                left_motor.release()
+
+            except Exception as cleanup_error:
+                init_error.add_note(
+                    "Failed to release left motor after "
+                    f"initialization failure: {repr(cleanup_error)}"
+                )
+
+            raise
+
+        self._motors: BaseMotorController = MotorController(
+            left_motor=left_motor,
+            right_motor=right_motor
         )
 
-        right_motor = Motor(
-            in1_pin=config.hardware.motors.in1_right,
-            in2_pin=config.hardware.motors.in2_right,
-            pwm_pin=config.hardware.motors.pwm_right,
-            freq=config.hardware.motors.pwm_frequency,
-            min_speed=config.hardware.motors.min_speed,
-            max_speed=config.hardware.motors.max_speed
-        )
+        try:
+            self._camera: BaseCamera = PiCamera(config.camera)
 
-        self._motors: BaseMotorController = MotorController(left_motor, right_motor)
-        self._camera: BaseCameraAdapter = PiCamera2Adapter(
-            width=config.hardware.camera_width,
-            height=config.hardware.camera_height
-        )
-        self._button: BaseButtonLed = GroveButtonLed(pin=config.hardware.button_pin)
+        except Exception as init_error:
+            try:
+                self._motors.release()
+
+            except Exception as cleanup_error:
+                init_error.add_note(
+                    "Failed to release motors after "
+                    f"camera initialization failure: {repr(cleanup_error)}"
+                )
+
+            raise
 
     @property
     def motors(self) -> BaseMotorController:
         return self._motors
 
     @property
-    def button(self) -> BaseButtonLed:
-        return self._button
+    def camera(self) -> BaseCamera:
+        return self._camera
 
     def start(self) -> None:
+        self._ensure_not_released()
         self._camera.start()
-        self._button.is_lit = True
 
     def get_frame(self) -> np.ndarray | None:
+        self._ensure_not_released()
         return self._camera.read_frame()
 
-    def drive(self, left_speed: float, right_speed: float) -> None:
+    def drive(
+        self,
+        left_speed: float,
+        right_speed: float
+    ) -> None:
+        self._ensure_not_released()
         self._motors.move(left_speed, right_speed)
 
     def stop(self) -> None:
+        self._ensure_not_released()
         self._motors.stop()
-        self._camera.stop()
-        self._button.is_lit = False
 
     def release(self) -> None:
-        self.stop()
-        self._camera.release()
-        self._motors.release()
+        if self._release_attempted:
+            return
+
+        try:
+            execute_actions(
+                self.stop,
+                self._camera.release,
+                self._motors.release,
+                error_message="Failed to release robot resources.",
+            )
+
+        finally:
+            self._release_attempted = True
+
+    def _ensure_not_released(self) -> None:
+        if self._release_attempted:
+            raise RuntimeError(
+                "Robot release has been attempted."
+            )

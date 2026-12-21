@@ -1,3 +1,3 @@
-numpy>=1.20.0
+numpy
 picamera2
 RPi.GPIO

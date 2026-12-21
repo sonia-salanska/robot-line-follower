@@ -1,34 +1,17 @@
-from abc import ABC, abstractmethod
-from src.hardware.motor import BaseMotor
+from src.hardware.base_motor import BaseMotor
+from src.hardware.base_motor_controller import BaseMotorController
+from src.helpers.execution import execute_actions
 
-
-class BaseMotorController(ABC):
-    @property
-    @abstractmethod
-    def left_speed(self) -> float:
-        pass
-
-    @property
-    @abstractmethod
-    def right_speed(self) -> float:
-        pass
-
-    @abstractmethod
-    def move(self, left_speed: float, right_speed: float) -> None:
-        pass
-
-    @abstractmethod
-    def stop(self) -> None:
-        pass
-
-    @abstractmethod
-    def release(self) -> None:
-        pass
 
 class MotorController(BaseMotorController):
-    def __init__(self, left_motor: BaseMotor, right_motor: BaseMotor) -> None:
+    def __init__(
+        self,
+        left_motor: BaseMotor,
+        right_motor: BaseMotor,
+    ) -> None:
         self._left_motor = left_motor
         self._right_motor = right_motor
+        self._release_attempted = False
 
     @property
     def left_speed(self) -> float:
@@ -39,13 +22,45 @@ class MotorController(BaseMotorController):
         return self._right_motor.current_speed
 
     def move(self, left_speed: float, right_speed: float) -> None:
-        self._left_motor.set_speed(left_speed)
-        self._right_motor.set_speed(right_speed)
+        self._ensure_not_released()
+
+        try:
+            self._left_motor.set_speed(left_speed)
+            self._right_motor.set_speed(right_speed)
+
+        except Exception as move_error:
+            try:
+                self.stop()
+            except Exception as stop_error:
+                raise ExceptionGroup(
+                    "Motor movement and stopping failed.",
+                    [move_error, stop_error],
+                ) from None
+
+            raise
 
     def stop(self) -> None:
-        self._left_motor.stop()
-        self._right_motor.stop()
+        execute_actions(
+            self._left_motor.stop,
+            self._right_motor.stop,
+            error_message="Failed to stop motors."
+        )
 
     def release(self) -> None:
-        self._left_motor.release()
-        self._right_motor.release()
+        if self._release_attempted:
+            return
+
+        try:
+            execute_actions(
+                self._left_motor.release,
+                self._right_motor.release,
+                error_message="Failed to release motors."
+            )
+        finally:
+            self._release_attempted = True
+
+    def _ensure_not_released(self) -> None:
+        if self._release_attempted:
+            raise RuntimeError(
+                "Motor controller release has been attempted."
+            )
