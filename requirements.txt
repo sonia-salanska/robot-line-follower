@@ -1,3 +1,1 @@
 numpy
-picamera2
-RPi.GPIO
